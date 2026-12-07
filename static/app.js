@@ -87,6 +87,18 @@
   }
 
   // ------------------------------------------------------- vector trace chips
+  const STAGE_LABELS = { cast: "float16 转换阶段", accumulate: "累加阶段" };
+  const STAGE_SHORT = { cast: "转换", accumulate: "累加" };
+  function stageLabel(c) {
+    return (c && c.stage_label) || STAGE_LABELS[c && c.stage] || "";
+  }
+  function stageShort(c) {
+    return STAGE_SHORT[c && c.stage] || "";
+  }
+  function compText(c) { // “name +∞（累加阶段）”
+    return c.name + " " + c.symbol + (stageLabel(c) ? "（" + stageLabel(c) + "）" : "");
+  }
+
   function vecChips(values, names, badMap) {
     if (!values) return '<span class="muted">—</span>';
     return '<span class="vec-cell">' + values.map((v, j) => {
@@ -117,7 +129,7 @@
       const acc = vecChips(s.acc_fp16, names, badMap);
       const verdict = s.finite
         ? '<span class="num-ok">有限</span>'
-        : `<span class="num-bad">溢出 ${esc((s.overflow_components || []).map((c) => c.symbol).join(" "))}</span>`;
+        : `<span class="num-bad">非有限 ${esc((s.overflow_components || []).map((c) => c.symbol + "·" + stageShort(c)).join(" "))}</span>`;
       return `<tr class="${s.finite ? "" : "row-hot"}">` +
         `<td>${s.step}</td><td><strong>#${s.sample_id}</strong></td>` +
         `<td>${g}</td><td>${acc}</td><td>${verdict}</td></tr>`;
@@ -222,7 +234,7 @@
         const fo = b.overflow;
         stats = `<div class="batch-stats">` +
           `<span class="stat stat-bad">首次溢出：第 <b>${fo.step}</b> 步 / 样本 <b>#${fo.sample_id}</b></span>` +
-          `<span class="stat stat-bad">分量：<b>${esc(fo.components.map((c) => c.name + " " + c.symbol).join(", "))}</b></span>` +
+          `<span class="stat stat-bad">分量：<b>${esc(fo.components.map((c) => c.name + " " + c.symbol + "·" + stageShort(c)).join(", "))}</b></span>` +
           `<span class="stat">批前 ‖w‖=<b>${fmtNum(b.weights_norm_before)}</b></span>` +
           `<span class="stat stat-bad">更新未应用，w/m 保持批前状态</span></div>`;
       } else {
@@ -268,7 +280,7 @@
       `训练在 <strong>第 ${f.batch_number} 批</strong>（样本编号 ${f.batch_sample_ids.map((i) => "#" + i).join("、")}）` +
       `的第 <strong>${f.overflow_step}</strong> 步（处理样本 <strong>#${f.overflow_sample_id}</strong> 时）` +
       `首次检测到 float16 累加器非有限：分量 ` +
-      `<strong>${esc(f.overflow_components.map((c) => c.name + " = " + c.symbol).join("；"))}</strong>。` +
+      `<strong>${esc(f.overflow_components.map((c) => c.name + " = " + c.symbol + "（" + stageLabel(c) + "）").join("；"))}</strong>。` +
       `引擎随即中止该批，<strong>未执行动量更新</strong>，权重与动量完整保留为批前状态。` +
       `</div>`;
 
@@ -278,8 +290,9 @@
       `<div class="kv"><span class="k">批次样本（原顺序）</span><span class="v">[${f.batch_sample_ids.join(", ")}]</span></div>` +
       `<div class="kv"><span class="k">首次溢出步</span><span class="v bad">第 ${f.overflow_step} 步 / 样本 #${f.overflow_sample_id}</span></div>` +
       f.overflow_components.map((c) =>
-        `<div class="kv"><span class="k">溢出分量</span><span class="v bad">${esc(c.name)} → ${c.symbol}</span></div>`
+        `<div class="kv"><span class="k">溢出分量</span><span class="v bad">${esc(c.name)} → ${c.symbol}（${esc(stageLabel(c))}）</span></div>`
       ).join("") +
+      `<div class="kv"><span class="k">故障签名</span><span class="v">${esc(f.overflow_components.map((c) => c.name + "/" + c.kind + "/" + c.stage).join("；"))}</span></div>` +
       `<div class="kv"><span class="k">累加器（溢出时刻）</span><span class="v">${f.accumulator_at_overflow.map((v) => v === null ? "null(∞)" : fmtNum(v)).join(", ")}</span></div>` +
       `</div>`;
 
@@ -297,13 +310,20 @@
         : "停在第 " + report.final_state.last_successful_batch_number + " 批成功更新后"}。</p>`;
 
     // minimal main
+    const rejected = (mn.search_space && mn.search_space.overflow_subsets_rejected) || 0;
     $("minimalMain").innerHTML =
       `<div class="minimal-main-line">穷举失败批次 ${mn.search_space.batch_size} 条样本的 ` +
       `<strong>${mn.search_space.all_nonempty_subsets}</strong> 个非空子集（实际按基数递增评估 ` +
-      `${mn.search_space.combinations_evaluated} 个组合），得到最小复现基数 <strong>${mn.minimal_size}</strong> 条；` +
-      `字典序最小组合在其第 <strong>${mn.primary_replay_overflow_step}</strong> 步触发溢出：</div>` +
+      `${mn.search_space.combinations_evaluated} 个组合），按<strong>同一故障</strong>判据得到最小复现基数 ` +
+      `<strong>${mn.minimal_size}</strong> 条；` +
+      `字典序最小组合在其第 <strong>${mn.primary_replay_overflow_step}</strong> 步触发同一故障：</div>` +
       `<div class="minimal-ids">${primaryIds.map((id) => `<span class="sample-chip">#${id}</span>`).join("")}</div>` +
       `<div class="minimal-meta">样本编号按数据集原顺序排列；重放时同样保持该相对顺序。` +
+      `同一故障判据：子集首个非有限步骤的出错分量、各分量非有限值类型与发生阶段` +
+      `（${esc(f.overflow_components.map((c) => c.name + " " + c.symbol + "·" + stageShort(c)).join("，"))}）须与失败批次完全一致。` +
+      (rejected
+        ? `已评估组合中另有 <strong>${rejected}</strong> 个溢出子集因故障签名不同（别的故障，如单条样本在 float16 转换阶段即溢出）被排除。`
+        : "") +
       `该基数下共找到 <strong>${mn.all_minimal_count}</strong> 个可复现组合（点击下方编号可直接重放）。</div>`;
 
     $("minimalBtnIds").textContent = "（" + primaryIds.map((i) => "#" + i).join(" ") + "）";
@@ -360,6 +380,8 @@
       sample_ids: ids,
       weights_before: report.failure.state_before.weights,
       momentum_before: report.failure.state_before.momentum,
+      // 失败批次首次故障签名：服务端据此判定 同一故障/别的故障/全程有限
+      expected_signature: (report.failure.signature && report.failure.signature.components) || null,
     };
     try {
       const result = await api("/api/replay", { method: "POST", body: JSON.stringify(payload) });
@@ -370,14 +392,31 @@
     }
   }
 
+  const MATCH_VIEW = {
+    same_failure: { cls: "repro-yes", icon: "✅", title: "重放核实：同一故障已复现" },
+    different_failure: { cls: "repro-warn", icon: "⚠️", title: "重放结果：出现溢出，但属于别的故障" },
+    finite: { cls: "repro-no", icon: "🟢", title: "重放结果：全程有限，未复现故障" },
+    overflow: { cls: "repro-warn", icon: "⚠️", title: "重放结果：出现溢出（未分类）" },
+  };
+
   function renderReplay(result, names) {
     const box = $("replayResult");
     box.hidden = false;
     const verdict = $("replayVerdict");
-    verdict.className = "replay-verdict " + (result.reproduced_overflow ? "repro-yes" : "repro-no");
+    const view = MATCH_VIEW[result.match] ||
+      (result.reproduced_overflow ? MATCH_VIEW.overflow : MATCH_VIEW.finite);
+    verdict.className = "replay-verdict " + view.cls;
+    const expected = result.expected_signature && result.expected_signature.components;
+    const actual = result.replay_signature && result.replay_signature.components;
     verdict.innerHTML =
-      (result.reproduced_overflow ? "✅ <strong>重放核实：溢出已复现</strong><br/>" : "🟢 <strong>重放结果：未复现溢出</strong><br/>") +
-      esc(result.verdict) +
+      `${view.icon} <strong>${view.title}</strong>` +
+      (result.match_label ? `<span class="match-pill">${esc(result.match_label)}</span>` : "") +
+      `<br/>` + esc(result.verdict) +
+      (expected
+        ? `<div class="tiny-note" style="color:inherit;opacity:0.85">期望故障签名：${esc(expected.map(compText).join("；"))}` +
+          (actual ? `<br/>本次首个非有限步骤：${esc(actual.map(compText).join("；"))}` : "<br/>本次全程有限，无非有限步骤") +
+          `</div>`
+        : "") +
       `<div class="tiny-note" style="color:inherit;opacity:0.75">重放顺序（升序恢复原相对顺序）：[${result.order_sample_ids.join(", ")}]；${esc(result.note)}</div>`;
     $("replayTable").innerHTML = traceHeadBody(result.steps, names);
     box.scrollIntoView({ behavior: "smooth", block: "nearest" });

@@ -386,6 +386,11 @@ details[open] > summary.card-title::before { transform: rotate(90deg); }
 .replay-verdict { border-radius: 10px; padding: 12px 16px; font-size: 14px; margin: 14px 0 12px; border: 1px solid; }
 .replay-verdict.repro-yes { background: var(--danger-soft); border-color: rgba(255, 93, 108, 0.5); color: #ffc4cb; }
 .replay-verdict.repro-no { background: var(--ok-soft); border-color: rgba(47, 191, 143, 0.45); color: #9fe8cf; }
+.replay-verdict.repro-warn { background: var(--warn-soft); border-color: rgba(245, 165, 36, 0.5); color: #ffd48a; }
+.match-pill {
+  display: inline-block; margin-left: 8px; padding: 1px 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 700; border: 1px solid currentColor; vertical-align: 2px;
+}
 .trace-table { min-width: 720px; }
 
 /* ===== 页脚 ===== */

@@ -25,11 +25,12 @@ STATIC_DIR = BASE_DIR / "static"
 
 app = FastAPI(
     title="设备振动模型 · float16 梯度溢出复现台",
-    version="1.0.0",
+    version="1.1.0",
     description=(
         "选择内置设备振动样本、设置每批样本数（1..8），用 NumPy/CPU 运行带动量的"
         "线性回归；梯度按样本原顺序以 float16 累加。首次溢出时保留批前权重与动量，"
-        "穷举并展示能在批前状态复现溢出的最少样本编号，支持网页按原相对顺序重放核实。"
+        "按“同一故障签名”（首个非有限步骤的分量、非有限值类型、发生阶段完全一致）"
+        "穷举最少复现样本编号，网页重放区分 同一故障/别的故障/全程有限。"
     ),
 )
 
@@ -46,6 +47,18 @@ class TrainRequest(BaseModel):
     )
 
 
+class SignatureComponent(BaseModel):
+    """失败批次首次故障签名的一个分量（多余字段如 name/symbol 会被忽略）。"""
+
+    index: int = Field(..., ge=0, description="特征分量下标（0 基）")
+    kind: str = Field(
+        ..., pattern="^(positive_inf|negative_inf|nan)$", description="非有限值类型"
+    )
+    stage: str = Field(
+        ..., pattern="^(cast|accumulate)$", description="发生阶段：转换 / 累加"
+    )
+
+
 class ReplayRequest(BaseModel):
     dataset_key: str
     sample_ids: list[int] = Field(
@@ -53,6 +66,13 @@ class ReplayRequest(BaseModel):
     )
     weights_before: list[float] = Field(..., description="失败批次的批前权重")
     momentum_before: list[float] | None = Field(None, description="失败批次的批前动量")
+    expected_signature: list[SignatureComponent] | None = Field(
+        None,
+        description=(
+            "可选：训练报告 failure.signature.components。"
+            "提供后重放结果判定为 同一故障/别的故障/全程有限"
+        ),
+    )
 
 
 @app.get("/", include_in_schema=False)
@@ -114,6 +134,11 @@ def api_replay(req: ReplayRequest) -> dict[str, Any]:
             sample_ids=req.sample_ids,
             weights_before=req.weights_before,
             momentum_before=req.momentum_before,
+            expected_signature=(
+                [c.model_dump() for c in req.expected_signature]
+                if req.expected_signature is not None
+                else None
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

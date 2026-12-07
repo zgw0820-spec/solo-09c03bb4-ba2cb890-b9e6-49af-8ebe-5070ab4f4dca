@@ -74,8 +74,8 @@
           <li>选择内置样本与批大小，运行带动量线性回归。</li>
           <li>梯度按样本原顺序逐条写入 float16 累加器。</li>
           <li>首次溢出即停：保留批前权重 / 动量，不应用本批更新。</li>
-          <li>穷举失败批次子集，给出最少复现样本编号。</li>
-          <li>在网页按原相对顺序重放，核实溢出可复现。</li>
+          <li>按“同一故障签名”（首个非有限步骤的分量、非有限值类型、发生阶段一致）穷举失败批次子集，给出最少复现样本编号。</li>
+          <li>在网页按原相对顺序重放，区分同一故障 / 别的故障 / 全程有限。</li>
         </ol>
       </div>
 
@@ -145,7 +145,7 @@
           </div>
 
           <div class="minimal-box">
-            <h3 class="sub-title">最少样本组合（能在该批前状态复现溢出）</h3>
+            <h3 class="sub-title">最少样本组合（在该批前状态复现同一故障）</h3>
             <div id="minimalMain"></div>
             <div id="minimalAlternatives"></div>
             <div class="report-actions">
@@ -156,7 +156,7 @@
 
           <div class="replay-box">
             <h3 class="sub-title">网页重放核实（沿用样本相对顺序，只读）</h3>
-            <p class="tiny-note">重放使用训练报告保留的 <code>failure.state_before</code> 权重，按所选编号升序（即原顺序）执行同一套 float16 累加；不会推进训练状态。</p>
+            <p class="tiny-note">重放使用训练报告保留的 <code>failure.state_before</code> 权重，按所选编号升序（即原顺序）执行同一套 float16 累加；并按失败批次的故障签名（首个非有限步骤的分量、非有限值类型、发生阶段）把结果判定为 <strong>同一故障 / 别的故障 / 全程有限</strong>。重放不会推进训练状态。</p>
             <div class="replay-buttons">
               <button id="replayMinimalBtn" class="btn btn-danger-solid">▶ 重放最小组合 <span id="minimalBtnIds"></span></button>
               <button id="replayFullBtn" class="btn btn-ghost">重放完整失败批次</button>

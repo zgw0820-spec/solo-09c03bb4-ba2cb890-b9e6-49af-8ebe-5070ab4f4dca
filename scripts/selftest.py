@@ -110,6 +110,37 @@ def engine_checks() -> None:
     json.dumps(rep, allow_nan=False)
     check("训练报告可严格 JSON 序列化（无 NaN/Infinity）", True)
 
+    # --- 常规工况 bs=8 lr=0.2：第 2 批累加阶段溢出，同一故障最小组合 ---
+    r2 = run_training(nm, batch_size=8, learning_rate=0.2, momentum=0.9)
+    f2 = r2["failure"]
+    sig2 = {c["name"]: (c["kind"], c["stage"]) for c in f2["overflow_components"]}
+    check("lr=0.2 第 2 批溢出，签名为两个分量的累加阶段 +Inf",
+          f2["batch_number"] == 2 and sig2 == {
+              "rms_velocity_mms": ("positive_inf", "accumulate"),
+              "peak_accel_ms2": ("positive_inf", "accumulate"),
+          }, str(sig2))
+    mn2 = f2["minimal"]
+    check("lr=0.2 最小组合为同一故障 K=4（不含 cast 溢出的单条 #15）",
+          mn2["minimal_size"] == 4
+          and [s["sample_ids"] for s in mn2["all_minimal_subsets"]] == [
+              [9, 12, 13, 14], [10, 13, 14, 16], [11, 13, 14, 16], [12, 13, 14, 16]]
+          and mn2["search_space"]["overflow_subsets_rejected"] > 0,
+          f"K={mn2['minimal_size']} rejected={mn2['search_space']['overflow_subsets_rejected']}")
+    sb2, comps2 = f2["state_before"], f2["signature"]["components"]
+    r_same = run_replay(nm, [9, 12, 13, 14], sb2["weights"], sb2["momentum"],
+                        expected_signature=comps2)
+    r_diff = run_replay(nm, [15], sb2["weights"], sb2["momentum"],
+                        expected_signature=comps2)
+    r_fin = run_replay(nm, [9, 10], sb2["weights"], sb2["momentum"],
+                       expected_signature=comps2)
+    check("重放三分类：最小组合=同一故障 / 单条#15=别的故障(cast) / 前缀=全程有限",
+          r_same["match"] == "same_failure"
+          and r_diff["match"] == "different_failure"
+          and r_diff["first_overflow"]["components"][0]["stage"] == "cast"
+          and r_fin["match"] == "finite")
+    json.dumps(r2, allow_nan=False)
+    check("lr=0.2 报告可严格 JSON 序列化", True)
+
 
 def http_checks() -> None:
     print("\n=== 2. 真实 HTTP 服务核验（uvicorn app.main:app） ===")
@@ -164,6 +195,41 @@ def http_checks() -> None:
     rn = json.loads(body) if status == 200 else {}
     check("常规集默认参数训练完成 -> 200",
           status == 200 and rn.get("status") == "completed", f"http={status}")
+
+    # --- 常规工况 lr=0.2：报告与重放的同一故障判定（HTTP 层） ---
+    status, body = http("POST", "/api/train", {
+        "dataset_key": "vibration_normal", "batch_size": 8, "learning_rate": 0.2})
+    r2 = json.loads(body) if status == 200 else {}
+    f2 = r2.get("failure", {})
+    mn2 = f2.get("minimal", {})
+    check("HTTP lr=0.2 报告：第 2 批溢出，最小组合 [9,12,13,14]（同一故障）",
+          status == 200 and f2.get("batch_number") == 2
+          and mn2.get("primary", {}).get("sample_ids") == [9, 12, 13, 14]
+          and f2.get("signature", {}).get("key") == [
+              [0, "positive_inf", "accumulate"], [1, "positive_inf", "accumulate"]],
+          f"http={status}")
+    sb2 = f2.get("state_before", {})
+    sig2 = f2.get("signature", {}).get("components")
+
+    def _replay(ids):
+        s, b = http("POST", "/api/replay", {
+            "dataset_key": "vibration_normal", "sample_ids": ids,
+            "weights_before": sb2.get("weights"),
+            "momentum_before": sb2.get("momentum"),
+            "expected_signature": sig2})
+        return s, (json.loads(b) if s == 200 else {})
+
+    status, rr = _replay([9, 12, 13, 14])
+    check("HTTP 重放最小组合 -> 同一故障",
+          status == 200 and rr.get("match") == "same_failure", f"http={status}")
+    status, rr = _replay([15])
+    check("HTTP 重放单条 #15 -> 别的故障（cast 阶段）",
+          status == 200 and rr.get("match") == "different_failure"
+          and rr.get("first_overflow", {}).get("components", [{}])[0].get("stage") == "cast",
+          f"http={status}")
+    status, rr = _replay([9, 10])
+    check("HTTP 重放前缀 #9,#10 -> 全程有限",
+          status == 200 and rr.get("match") == "finite", f"http={status}")
 
 
 def main() -> int:

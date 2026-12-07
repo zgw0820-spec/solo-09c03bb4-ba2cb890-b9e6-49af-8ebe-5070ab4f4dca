@@ -147,3 +147,80 @@ def test_training_state_not_advanced_by_replay(client):
     assert b["failure"]["minimal"]["primary"]["sample_ids"] == \
         a["failure"]["minimal"]["primary"]["sample_ids"]
     assert b["failure"]["state_before"]["weights"] == a["failure"]["state_before"]["weights"]
+
+
+def test_normal_lr02_report_marks_stage_and_same_failure_minimal(client):
+    """常规工况 bs=8 lr=0.2：报告标明首次故障的分量/类型/阶段，
+    最小组合只含能复现同一故障（累加阶段溢出）的组合。"""
+    r = client.post("/api/train", json={
+        "dataset_key": "vibration_normal", "batch_size": 8,
+        "learning_rate": 0.2, "momentum": 0.9,
+    })
+    assert r.status_code == 200, r.text
+    rep = r.json()
+    assert rep["status"] == "overflow"
+    f = rep["failure"]
+    assert f["batch_number"] == 2
+    # 首次故障的分量、非有限值类型、发生阶段
+    got = {c["name"]: (c["kind"], c["stage"]) for c in f["overflow_components"]}
+    assert got == {
+        "rms_velocity_mms": ("positive_inf", "accumulate"),
+        "peak_accel_ms2": ("positive_inf", "accumulate"),
+    }
+    assert f["signature"]["key"] == [
+        [0, "positive_inf", "accumulate"],
+        [1, "positive_inf", "accumulate"],
+    ]
+    # 最小组合：K=4，且不含转换阶段即溢出的单条 #15
+    mn = f["minimal"]
+    assert mn["minimal_size"] == 4
+    assert [s["sample_ids"] for s in mn["all_minimal_subsets"]] == [
+        [9, 12, 13, 14], [10, 13, 14, 16], [11, 13, 14, 16], [12, 13, 14, 16],
+    ]
+    assert mn["search_space"]["overflow_subsets_rejected"] > 0
+    # 批前权重/动量仍保留
+    assert f["state_before"]["weights"] and f["state_before"]["momentum"]
+    assert rep["final_state"]["last_successful_batch_number"] == 1
+
+
+def test_replay_endpoint_three_way_classification(client):
+    """/api/replay 携带期望故障签名时区分 同一故障/别的故障/全程有限。"""
+    train = client.post("/api/train", json={
+        "dataset_key": "vibration_normal", "batch_size": 8,
+        "learning_rate": 0.2, "momentum": 0.9,
+    }).json()
+    f = train["failure"]
+    sb = f["state_before"]
+    sig = f["signature"]["components"]
+
+    def replay(ids):
+        return client.post("/api/replay", json={
+            "dataset_key": "vibration_normal",
+            "sample_ids": ids,
+            "weights_before": sb["weights"],
+            "momentum_before": sb["momentum"],
+            "expected_signature": sig,
+        })
+
+    r_same = replay([9, 12, 13, 14])
+    assert r_same.status_code == 200, r_same.text
+    assert r_same.json()["match"] == "same_failure"
+
+    r_diff = replay([15])
+    assert r_diff.status_code == 200, r_diff.text
+    rd = r_diff.json()
+    assert rd["match"] == "different_failure"
+    assert rd["first_overflow"]["components"][0]["stage"] == "cast"
+
+    r_fin = replay([9, 10])
+    assert r_fin.status_code == 200, r_fin.text
+    assert r_fin.json()["match"] == "finite"
+
+    # 非法签名 -> 422（Pydantic 校验）
+    bad = client.post("/api/replay", json={
+        "dataset_key": "vibration_normal",
+        "sample_ids": [9, 10],
+        "weights_before": sb["weights"],
+        "expected_signature": [{"index": 0, "kind": "inf", "stage": "cast"}],
+    })
+    assert bad.status_code == 422

@@ -110,6 +110,23 @@ def test_minimal_subset_answer_is_1_2_3_5():
     assert mn["all_minimal_count"] == 4
     assert mn["search_space"]["all_nonempty_subsets"] == 255
     assert mn["search_space"]["combinations_evaluated"] == 162  # C8,1..C8,4
+    # 夹具中不存在“别的故障”子集
+    assert mn["search_space"]["overflow_subsets_rejected"] == 0
+
+
+def test_failure_signature_records_stage_and_kind():
+    """夹具首批故障签名：impact 分量、negative_inf、累加阶段。"""
+    rep = run_training(_ov(), batch_size=8, learning_rate=3e-5, momentum=0.9)
+    f = rep["failure"]
+    comps = f["overflow_components"]
+    assert len(comps) == 1
+    c = comps[0]
+    assert c["name"] == "impact_energy_index"
+    assert c["kind"] == "negative_inf"
+    assert c["stage"] == "accumulate"
+    assert c["stage_label"] == "累加阶段"
+    assert f["signature"]["key"] == [[0, "negative_inf", "accumulate"]]
+    assert f["signature"]["components"][0]["stage"] == "accumulate"
 
 
 def test_no_subset_smaller_than_4_overflow():
@@ -134,8 +151,7 @@ def test_no_subset_smaller_than_4_overflow():
 
 # --------------------------------------------------------------------------- #
 # 4. 重放：最小组合复现、前缀对照不溢出、整批复现、乱序请求按原顺序
-# --------------------------------------------------------------------------- #
-def test_replay_minimal_reproduces_and_controls():
+# --------------------------------------------------------------------------- #def test_replay_minimal_reproduces_and_controls():
     ds = _ov()
     w0, m0 = _zero_state(ds)
 
@@ -178,6 +194,129 @@ def test_replay_validates_inputs():
         raise AssertionError("权重长度错误应报错")
     except ValueError:
         pass
+
+
+# --------------------------------------------------------------------------- #
+# 4b. 常规工况 lr=0.2：第 2 批累加阶段溢出，单条样本 cast 溢出不得入选
+# --------------------------------------------------------------------------- #
+def _normal_lr02_report():
+    return run_training(get_dataset(NM_KEY), batch_size=8,
+                        learning_rate=0.2, momentum=0.9)
+
+
+def test_normal_lr02_batch2_accumulate_overflow_signature():
+    """常规集 bs=8 lr=0.2：第 2 批首次溢出发生在累加阶段（两个分量 +Inf）。"""
+    rep = _normal_lr02_report()
+    assert rep["status"] == "overflow"
+    f = rep["failure"]
+    assert f["batch_number"] == 2
+    assert f["batch_sample_ids"] == list(range(9, 17))
+    # 批前状态是第 1 批成功更新后的权重/动量（非零且被完整保留）
+    assert any(v != 0.0 for v in f["state_before"]["weights"])
+    assert rep["final_state"]["last_successful_batch_number"] == 1
+    assert rep["final_state"]["weights"] == f["state_before"]["weights"]
+    # 故障签名：两个分量、positive_inf、均发生在累加阶段
+    got = {c["name"]: (c["kind"], c["stage"]) for c in f["overflow_components"]}
+    assert got == {
+        "rms_velocity_mms": ("positive_inf", "accumulate"),
+        "peak_accel_ms2": ("positive_inf", "accumulate"),
+    }
+    assert f["signature"]["key"] == [
+        [0, "positive_inf", "accumulate"],
+        [1, "positive_inf", "accumulate"],
+    ]
+
+
+def test_normal_lr02_minimal_search_excludes_cast_stage_singleton():
+    """最小组合必须复现同一故障：单条 #15 在转换阶段即溢出（别的故障），不得入选。"""
+    rep = _normal_lr02_report()
+    f = rep["failure"]
+    mn = f["minimal"]
+    # 修复前此处会错误地给出 K=1 [15]；修复后最小基数为 4
+    assert mn["minimal_size"] == 4
+    assert [s["sample_ids"] for s in mn["all_minimal_subsets"]] == [
+        [9, 12, 13, 14],
+        [10, 13, 14, 16],
+        [11, 13, 14, 16],
+        [12, 13, 14, 16],
+    ]
+    assert mn["all_minimal_count"] == 4
+    assert all(15 not in s["sample_ids"] for s in mn["all_minimal_subsets"])
+    # 已评估组合中存在被排除的“别的故障”溢出子集（含单条 #15）
+    assert mn["search_space"]["overflow_subsets_rejected"] > 0
+    # 每个命中组合都记录了组合内首次溢出步
+    assert all(s["overflow_step"] == 4 for s in mn["all_minimal_subsets"])
+    # 提示中应说明过滤情况
+    assert any("同一故障" in h and "78" in h for h in rep["hints"])
+
+
+def test_normal_lr02_replay_three_way_classification():
+    """重放须区分：同一故障 / 别的故障 / 全程有限。"""
+    ds = get_dataset(NM_KEY)
+    rep = _normal_lr02_report()
+    f = rep["failure"]
+    sb = f["state_before"]
+    sig = f["signature"]["components"]
+
+    # 1) 最小组合 -> 同一故障
+    r_same = run_replay(ds, [9, 12, 13, 14], sb["weights"], sb["momentum"],
+                        expected_signature=sig)
+    assert r_same["match"] == "same_failure"
+    assert r_same["match_label"] == "同一故障"
+    assert r_same["reproduced_overflow"] is True
+    assert r_same["first_overflow"]["step"] == 4
+    stages = {c["name"]: c["stage"] for c in r_same["first_overflow"]["components"]}
+    assert stages == {"rms_velocity_mms": "accumulate",
+                      "peak_accel_ms2": "accumulate"}
+
+    # 2) 单条 #15 -> 别的故障（转换阶段即溢出，且分量集合不同）
+    r_diff = run_replay(ds, [15], sb["weights"], sb["momentum"],
+                        expected_signature=sig)
+    assert r_diff["match"] == "different_failure"
+    assert r_diff["match_label"] == "别的故障"
+    assert r_diff["reproduced_overflow"] is True
+    dcomps = r_diff["first_overflow"]["components"]
+    assert len(dcomps) == 1
+    assert dcomps[0]["name"] == "peak_accel_ms2"
+    assert dcomps[0]["kind"] == "positive_inf"
+    assert dcomps[0]["stage"] == "cast"
+    assert "别的故障" in r_diff["verdict"]
+
+    # 3) 小前缀 -> 全程有限
+    r_fin = run_replay(ds, [9, 10], sb["weights"], sb["momentum"],
+                       expected_signature=sig)
+    assert r_fin["match"] == "finite"
+    assert r_fin["match_label"] == "全程有限"
+    assert r_fin["reproduced_overflow"] is False
+    assert r_fin["first_overflow"] is None
+    assert r_fin["replay_signature"] is None
+
+    # 4) 完整失败批次 -> 同一故障（与训练时首个非有限步骤一致）
+    r_full = run_replay(ds, f["batch_sample_ids"], sb["weights"], sb["momentum"],
+                        expected_signature=sig)
+    assert r_full["match"] == "same_failure"
+    assert r_full["first_overflow"]["step"] == f["overflow_step"]
+    assert r_full["first_overflow"]["sample_id"] == f["overflow_sample_id"]
+
+    # 5) 未提供期望签名 -> 保持旧行为（只报溢出，不分类）
+    r_legacy = run_replay(ds, [15], sb["weights"], sb["momentum"])
+    assert r_legacy["match"] == "overflow"
+    assert r_legacy["reproduced_overflow"] is True
+
+
+def test_replay_rejects_malformed_expected_signature():
+    ds = _ov()
+    w0 = [0.0] * ds.n_features
+    for bad in (
+        [{"index": 0, "kind": "positive_inf"}],                 # 缺 stage
+        [{"index": 0, "kind": "positive_inf", "stage": "x"}],   # 非法阶段
+        [{"index": 0, "kind": "inf", "stage": "cast"}],         # 非法类型
+    ):
+        try:
+            run_replay(ds, [1, 2], w0, expected_signature=bad)
+            raise AssertionError(f"非法签名应报错: {bad}")
+        except ValueError:
+            pass
 
 
 # --------------------------------------------------------------------------- #
