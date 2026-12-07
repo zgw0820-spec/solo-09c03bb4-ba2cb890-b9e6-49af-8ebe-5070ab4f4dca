@@ -1,0 +1,4 @@
+# 自测/开发依赖（运行应用本身不需要）
+-r requirements.txt
+pytest==9.2.0
+httpx==0.29.0

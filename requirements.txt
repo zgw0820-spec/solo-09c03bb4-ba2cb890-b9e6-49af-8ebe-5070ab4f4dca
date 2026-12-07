@@ -1,0 +1,15 @@
+# 运行时依赖锁定（交付前在 Linux x86_64 / Python 3.11 实测通过的版本组合）。
+# Dockerfile 使用 python:3.11-slim，与自测解释器大版本一致。
+numpy==2.4.6
+fastapi==0.165.2
+starlette==1.10.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+annotated-types==0.8.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+anyio==4.16.0
+idna==3.21
+uvicorn==0.55.0
+click==8.5.1
+h11==0.16.0

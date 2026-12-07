@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设备振动模型 · float16 梯度溢出复现台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h3l2-7 4 14 3-10 2 3h6"/>
+          </svg>
+        </div>
+        <div>
+          <h1>设备振动模型 · float16 梯度溢出复现台</h1>
+          <p class="subtitle">NumPy / CPU 带动量线性回归 · 样本原顺序 float16 累加梯度 · 首次溢出保留批前状态 · 最小组合网页重放</p>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge badge-ok">FastAPI</span>
+        <span class="badge badge-ok">NumPy CPU</span>
+        <span class="badge badge-warn">fp16 累加</span>
+        <span class="badge badge-info">批大小 ≤ 8</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- ===================== 左侧控制面板 ===================== -->
+    <aside class="panel control-panel">
+      <h2 class="panel-title">训练配置</h2>
+
+      <label class="field-label" for="datasetSelect">内置样本集</label>
+      <select id="datasetSelect" class="control"></select>
+      <div id="datasetMeta" class="dataset-meta"></div>
+
+      <div class="field-row">
+        <label class="field-label" for="batchSizeInput">每批样本数（最多 8 条）</label>
+        <div class="batch-control">
+          <input type="range" id="batchSizeRange" min="1" max="8" step="1" value="8" aria-label="每批样本数滑块" />
+          <input type="number" id="batchSizeInput" class="control batch-number" min="1" max="8" step="1" value="8" />
+        </div>
+        <div class="range-hint"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span></div>
+      </div>
+
+      <details class="advanced">
+        <summary>训练超参（可选）</summary>
+        <div class="field-row">
+          <label class="field-label" for="lrInput">学习率 learning rate</label>
+          <input type="number" id="lrInput" class="control" min="0.000001" max="10" step="0.00001" value="0.00003" />
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="momentumInput">动量 momentum（0 ≤ μ &lt; 1）</label>
+          <input type="number" id="momentumInput" class="control" min="0" max="0.999" step="0.05" value="0.9" />
+        </div>
+        <p class="tiny-note">溢出发生在梯度累加阶段，与学习率/动量无关；超参只影响成功批次的更新。</p>
+      </details>
+
+      <button id="trainBtn" class="btn btn-primary btn-block">
+        <span class="btn-spinner" id="trainSpinner" hidden></span>
+        <span id="trainBtnText">开始训练</span>
+      </button>
+      <button id="loadFixtureBtn" class="btn btn-ghost btn-block">载入溢出复现推荐配置（夹具 + 批大小 8）</button>
+
+      <div id="errorBox" class="error-box" hidden></div>
+
+      <div class="flow-note">
+        <h3>工作流程</h3>
+        <ol>
+          <li>选择内置样本与批大小，运行带动量线性回归。</li>
+          <li>梯度按样本原顺序逐条写入 float16 累加器。</li>
+          <li>首次溢出即停：保留批前权重 / 动量，不应用本批更新。</li>
+          <li>穷举失败批次子集，给出最少复现样本编号。</li>
+          <li>在网页按原相对顺序重放，核实溢出可复现。</li>
+        </ol>
+      </div>
+
+      <div class="docker-note">
+        <h3>Docker Compose 启动</h3>
+        <pre><code>docker compose up --build</code></pre>
+        <p class="tiny-note">启动后访问 <a href="/" target="_self">http://localhost:8000</a> ，接口文档 <a href="/docs" target="_blank">/docs</a>。</p>
+      </div>
+    </aside>
+
+    <!-- ===================== 右侧结果区 ===================== -->
+    <section class="content">
+      <div id="welcomeCard" class="card welcome-card">
+        <h2>🎯 溢出复现工作台</h2>
+        <p>左侧选择 <strong>「溢出复现夹具 · 逐条有限/累加溢出」</strong> 并保持批大小 <strong>8</strong>，点击「开始训练」。</p>
+        <p>该夹具前 8 条样本的单条梯度均为有限 float16（最大绝对值 24000 &lt; 65504），但顺序累加至第 5 条时合计为 −88000，触发 float16 溢出；穷举得到的最少复现组合为 <code>#1、#2、#3、#5</code>（4 条），可一键重放核实。</p>
+        <div class="welcome-facts">
+          <div class="fact"><span class="fact-num">65504</span><span class="fact-label">float16 最大有限值</span></div>
+          <div class="fact"><span class="fact-num">8</span><span class="fact-label">单批上限 / 子集穷举 255</span></div>
+          <div class="fact"><span class="fact-num">4</span><span class="fact-label">最小组合条数</span></div>
+          <div class="fact"><span class="fact-num">#1,#2,#3,#5</span><span class="fact-label">字典序最小复现编号</span></div>
+        </div>
+      </div>
+
+      <div id="resultArea" hidden>
+        <!-- 状态横幅 -->
+        <div id="statusBanner" class="status-banner"></div>
+        <div id="hintsBox" class="hints-box"></div>
+
+        <!-- 样本数据预览 -->
+        <div class="card">
+          <details id="datasetDetails" open>
+            <summary class="card-title">内置样本数据 <span id="datasetTableMeta" class="muted"></span></summary>
+            <div class="table-scroll">
+              <table class="data-table" id="sampleTable">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+
+        <!-- 训练过程 -->
+        <div class="card">
+          <h2 class="card-title">训练批次记录</h2>
+          <div id="lossChartWrap" class="loss-chart-wrap" hidden>
+            <div class="chart-caption">全数据集 SSE（每次成功更新后）</div>
+            <svg id="lossChart" viewBox="0 0 720 220" preserveAspectRatio="none" role="img" aria-label="损失曲线"></svg>
+          </div>
+          <div id="batchList" class="batch-list"></div>
+        </div>
+
+        <!-- 溢出调查 -->
+        <div id="failureSection" class="card failure-card" hidden>
+          <h2 class="card-title failure-title">🚨 首次溢出调查与最小复现组合</h2>
+          <div id="failureSummary"></div>
+
+          <div class="two-col">
+            <div>
+              <h3 class="sub-title">失败批次与溢出定位</h3>
+              <div id="overflowLocation"></div>
+            </div>
+            <div>
+              <h3 class="sub-title">批前保留状态（训练停在此处）</h3>
+              <div id="stateBefore"></div>
+            </div>
+          </div>
+
+          <div class="minimal-box">
+            <h3 class="sub-title">最少样本组合（能在该批前状态复现溢出）</h3>
+            <div id="minimalMain"></div>
+            <div id="minimalAlternatives"></div>
+            <div class="report-actions">
+              <button id="copyMinimalBtn" class="btn btn-small btn-ghost">复制最小编号</button>
+              <button id="downloadReportBtn" class="btn btn-small btn-ghost">下载复现报告 JSON</button>
+            </div>
+          </div>
+
+          <div class="replay-box">
+            <h3 class="sub-title">网页重放核实（沿用样本相对顺序，只读）</h3>
+            <p class="tiny-note">重放使用训练报告保留的 <code>failure.state_before</code> 权重，按所选编号升序（即原顺序）执行同一套 float16 累加；不会推进训练状态。</p>
+            <div class="replay-buttons">
+              <button id="replayMinimalBtn" class="btn btn-danger-solid">▶ 重放最小组合 <span id="minimalBtnIds"></span></button>
+              <button id="replayFullBtn" class="btn btn-ghost">重放完整失败批次</button>
+              <button id="replayPrefixBtn" class="btn btn-ghost">对照：仅前缀 #1–#4（应不溢出）</button>
+            </div>
+            <div class="custom-replay">
+              <div class="custom-replay-head">
+                <span>自定义勾选失败批次样本：</span>
+                <label class="check-all"><input type="checkbox" id="checkAllSamples" /> 全选</label>
+              </div>
+              <div id="customChecks" class="check-grid"></div>
+              <button id="replayCustomBtn" class="btn btn-small btn-primary">重放勾选样本</button>
+            </div>
+            <div id="replayResult" hidden>
+              <div id="replayVerdict" class="replay-verdict"></div>
+              <div class="table-scroll">
+                <table class="data-table trace-table" id="replayTable">
+                  <thead></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="page-footer">
+        <span>振动模型溢出复现台 · 后端 FastAPI + NumPy · 前端原生 JS（无外部 CDN）· 容器化 Docker Compose</span>
+      </footer>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
